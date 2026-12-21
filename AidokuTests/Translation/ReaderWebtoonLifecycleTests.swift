@@ -20,4 +20,83 @@ struct ReaderWebtoonLifecycleTests {
             temporaryPageStore: ReaderTemporaryPageStore())
         controller.move(toPage: 1, animated: false)
     }
+
+    @Test func autoScrollClaimsAndRestoresIdleTimer() {
+        let app = UIApplication.shared
+        let original = app.isIdleTimerDisabled
+        defer { app.isIdleTimerDisabled = original }
+        app.isIdleTimerDisabled = false
+        let controller = makeWebtoonController()
+        defer { controller.stopAutoScroll() }
+
+        controller.toggleAutoScroll()
+        #expect(controller.isAutoScrolling)
+        #expect(app.isIdleTimerDisabled)
+
+        controller.stopAutoScroll()
+        #expect(!controller.isAutoScrolling)
+        #expect(!app.isIdleTimerDisabled)
+    }
+
+    @Test func autoScrollPreservesExistingIdleTimerDisable() {
+        let app = UIApplication.shared
+        let original = app.isIdleTimerDisabled
+        defer { app.isIdleTimerDisabled = original }
+        app.isIdleTimerDisabled = true
+        let controller = makeWebtoonController()
+        defer { controller.stopAutoScroll() }
+
+        controller.toggleAutoScroll()
+        #expect(controller.isAutoScrolling)
+        #expect(app.isIdleTimerDisabled)
+
+        controller.stopAutoScroll()
+        #expect(app.isIdleTimerDisabled)
+    }
+
+    @Test func lifecycleTriggersStopAutoScrollAndRestoreIdleTimer() {
+        let app = UIApplication.shared
+        let original = app.isIdleTimerDisabled
+        defer { app.isIdleTimerDisabled = original }
+        app.isIdleTimerDisabled = false
+
+        let disappearing = makeWebtoonController()
+        disappearing.toggleAutoScroll()
+        disappearing.viewWillDisappear(false)
+        #expect(!disappearing.isAutoScrolling)
+        #expect(!app.isIdleTimerDisabled)
+
+        let hidden = makeWebtoonController()
+        hidden.toggleAutoScroll()
+        hidden.viewDidDisappear(false)
+        #expect(!hidden.isAutoScrolling)
+        #expect(!app.isIdleTimerDisabled)
+
+        let cancelled = makeWebtoonController()
+        cancelled.toggleAutoScroll()
+        cancelled.cancelPendingChapterLoads()
+        #expect(!cancelled.isAutoScrolling)
+        #expect(!app.isIdleTimerDisabled)
+    }
+
+    @Test func deinitWhileAutoScrollingRestoresIdleTimer() {
+        let app = UIApplication.shared
+        let original = app.isIdleTimerDisabled
+        defer { app.isIdleTimerDisabled = original }
+        app.isIdleTimerDisabled = false
+
+        var controller: ReaderWebtoonViewController? = makeWebtoonController()
+        controller?.toggleAutoScroll()
+        #expect(app.isIdleTimerDisabled)
+        controller = nil
+        #expect(!app.isIdleTimerDisabled)
+    }
+
+    private func makeWebtoonController() -> ReaderWebtoonViewController {
+        ReaderWebtoonViewController(
+            source: nil,
+            manga: AidokuRunner.Manga(sourceKey: "test", key: "manga", title: "Test"),
+            temporaryPageStore: ReaderTemporaryPageStore()
+        )
+    }
 }

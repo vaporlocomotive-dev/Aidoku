@@ -67,10 +67,12 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
     private var autoScrollDisplayLink: CADisplayLink?
     private var autoScrollLastTimestamp: CFTimeInterval?
     private var autoScrollPausedForUserInteraction = false
+    private var idleTimerToken: UUID?
 
     private(set) var isAutoScrolling = false {
         didSet {
             guard isAutoScrolling != oldValue else { return }
+            updateIdleTimerLock()
             onAutoScrollStateChange?(isAutoScrolling)
         }
     }
@@ -92,6 +94,14 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
 
     deinit {
         autoScrollDisplayLink?.invalidate()
+        if let token = idleTimerToken {
+            // deinit can run off the main thread; UIKit state must only change on the main actor.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { ReaderIdleTimer.release(token) }
+            } else {
+                Task { @MainActor in ReaderIdleTimer.release(token) }
+            }
+        }
     }
 
     /// Invalidate suspended chapter work when this reader is removed or closed.
@@ -104,6 +114,16 @@ class ReaderWebtoonViewController: ZoomableCollectionViewController {
         loadingPrevious = false
         isScrolling = false
         isZooming = false
+        stopAutoScroll()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopAutoScroll()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
         stopAutoScroll()
     }
 
@@ -292,6 +312,17 @@ extension ReaderWebtoonViewController {
         updateContentScrollingState()
     }
 
+    private func updateIdleTimerLock() {
+        if isAutoScrolling {
+            if idleTimerToken == nil {
+                idleTimerToken = ReaderIdleTimer.acquire()
+            }
+        } else if let token = idleTimerToken {
+            idleTimerToken = nil
+            ReaderIdleTimer.release(token)
+        }
+    }
+
     private func startAutoScroll() {
         guard !isAutoScrolling else { return }
 
@@ -299,7 +330,10 @@ extension ReaderWebtoonViewController {
         stopProgrammaticScroll()
         resumeAutoScroll()
 
-        let displayLink = CADisplayLink(target: self, selector: #selector(handleAutoScrollFrame(_:)))
+        let displayLink = CADisplayLink(
+            target: AutoScrollDisplayLinkProxy(controller: self),
+            selector: #selector(AutoScrollDisplayLinkProxy.handleFrame(_:))
+        )
         let maximumFrameRate = Float((view.window?.screen ?? UIScreen.main).maximumFramesPerSecond)
         displayLink.preferredFrameRateRange = CAFrameRateRange(
             minimum: min(60, maximumFrameRate),
@@ -331,7 +365,7 @@ extension ReaderWebtoonViewController {
         pauseAutoScroll()
     }
 
-    @objc private func handleAutoScrollFrame(_ displayLink: CADisplayLink) {
+    @objc fileprivate func handleAutoScrollFrame(_ displayLink: CADisplayLink) {
         defer { autoScrollLastTimestamp = displayLink.timestamp }
 
         guard
@@ -1212,5 +1246,49 @@ extension ReaderWebtoonViewController {
     func translationPages() -> [ReaderTranslationPage] {
         collectionNode.visibleNodes.sorted { $0.frame.minY < $1.frame.minY }
             .compactMap { ($0 as? ReaderWebtoonPageNode)?.translationPage }
+    }
+}
+
+@MainActor
+private final class AutoScrollDisplayLinkProxy: NSObject {
+    weak var controller: ReaderWebtoonViewController?
+
+    init(controller: ReaderWebtoonViewController) {
+        self.controller = controller
+    }
+
+    @objc func handleFrame(_ displayLink: CADisplayLink) {
+        guard let controller else {
+            displayLink.invalidate()
+            return
+        }
+        controller.handleAutoScrollFrame(displayLink)
+    }
+}
+
+@MainActor
+private enum ReaderIdleTimer {
+    private static var holders: Set<UUID> = []
+    private static var wasDisabledBeforeHold = false
+
+    static func acquire() -> UUID {
+        let token = UUID()
+        if holders.isEmpty {
+            // Preserve a timer already disabled by an unrelated screen.
+            wasDisabledBeforeHold = UIApplication.shared.isIdleTimerDisabled
+        }
+        holders.insert(token)
+        if !wasDisabledBeforeHold {
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+        return token
+    }
+
+    static func release(_ token: UUID) {
+        guard holders.remove(token) != nil, holders.isEmpty else { return }
+        if !wasDisabledBeforeHold {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+        wasDisabledBeforeHold = false
     }
 }
