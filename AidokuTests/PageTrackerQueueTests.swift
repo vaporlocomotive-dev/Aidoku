@@ -37,12 +37,13 @@ import Testing
         let sent = update(chapter: "1", page: 2)
         let newer = update(chapter: "1", page: 3)
         let failed = update(chapter: "2", page: 7)
+        let staleRetry = update(chapter: "1", page: 2, failures: 1)
         let retry = update(chapter: "2", page: 7, failures: 1)
 
         let reconciled = PageTrackUpdate.reconcile(
             pending: [failed, newer],
             sent: [sent, failed],
-            failed: [retry]
+            failed: [staleRetry, retry]
         )
         #expect(reconciled == [retry, newer])
 
@@ -52,7 +53,7 @@ import Testing
     }
 
     @Test func reconcileDropsUpdateWhenFailureIsRetired() {
-        let exhausted = update(chapter: "1", page: 2, failures: 3)
+        let exhausted = update(chapter: "1", page: 2, failures: 2)
 
         let reconciled = PageTrackUpdate.reconcile(
             pending: [exhausted],
