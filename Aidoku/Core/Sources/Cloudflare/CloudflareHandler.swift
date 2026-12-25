@@ -6,7 +6,6 @@
 //
 
 import AidokuRunner
-import SwiftSoup
 import WebKit
 
 // handles requests blocked by cloudflare, retrieving new cookies from a webview
@@ -360,7 +359,7 @@ extension CloudflareHandler {
         guard let url = request.url else { return }
 
         await MainActor.run {
-            self.browserOwnership.perform(expectedID: challengeID) {
+            _ = self.browserOwnership.perform(expectedID: challengeID) {
                 guard self.webView === webView, self.popupController == nil else { return }
                 // delay captcha check by 3s (so it loads in)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -473,8 +472,8 @@ extension CloudflareHandler {
         let js = """
         (document.querySelector('input[name="cf-turnstile-response"]') !== null
             || document.getElementById('challenge-error-title') !== null
-            || document.getElementById('challenge-error-text') !== null) ? 1 : 0
-            || document.title === "Just a moment..."
+            || document.getElementById('challenge-error-text') !== null
+            || document.title === "Just a moment...") ? 1 : 0
         """
         let result = try? await checkedWebView.evaluateJavaScript(js)
         guard browserOwnership.isCurrent(challengeID), checkedWebView === webView else { return true }

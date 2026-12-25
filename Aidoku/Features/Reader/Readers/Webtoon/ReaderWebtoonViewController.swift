@@ -773,6 +773,14 @@ extension ReaderWebtoonViewController {
         }
     }
 
+    private func performWithoutLayerAnimations(_ updates: () -> Void) {
+        CATransaction.begin()
+        defer { CATransaction.commit() }
+        CATransaction.setDisableActions(true)
+        CATransaction.setAnimationDuration(0)
+        updates()
+    }
+
     /// Prepend the previous chapter's pages
     func prependPreviousChapter() async {
         guard let prevChapter = delegate?.getPreviousChapter() else { return }
@@ -811,16 +819,16 @@ extension ReaderWebtoonViewController {
         let layout = collectionNode.collectionViewLayout as? VerticalContentOffsetPreservingLayout
         layout?.preserveOffsetAcrossChangeAbove()
 
-        // disable animations and adjust offset before re-enabling
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        CATransaction.setAnimationDuration(0)
+        // batch update without animations; avoid holding a CATransaction across await
         await collectionNode.performBatch(animated: false) {
             collectionNode.insertSections(IndexSet(integer: 0))
         }
+        guard issued == chapterGeneration else { return }
 
         // settle the insert's offset adjustment before the trim changes the content size
-        collectionNode.view.layoutIfNeeded()
+        performWithoutLayerAnimations {
+            collectionNode.view.layoutIfNeeded()
+        }
 
         // trim the newest section once the window is full
         let trimIndex = pages.count - 1
@@ -830,11 +838,13 @@ extension ReaderWebtoonViewController {
             await collectionNode.performBatch(animated: false) {
                 collectionNode.deleteSections(IndexSet(integer: trimIndex))
             }
+            guard issued == chapterGeneration else { return }
         }
 
-        self.scrollView.contentOffset = self.collectionNode.contentOffset
-        self.zoomView.adjustContentSize()
-        CATransaction.commit()
+        performWithoutLayerAnimations {
+            self.scrollView.contentOffset = self.collectionNode.contentOffset
+            self.zoomView.adjustContentSize()
+        }
     }
 
     /// Append the next chapter's pages
@@ -878,31 +888,27 @@ extension ReaderWebtoonViewController {
         chapters.append(nextChapter)
         pages.append(chapterPages)
 
-        // disable animations and adjust offset before re-enabling
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        CATransaction.setAnimationDuration(0)
+        // batch update without animations; avoid holding a CATransaction across await
         await collectionNode.performBatch(animated: false) {
             collectionNode.insertSections(IndexSet(integer: pages.count - 1))
         }
 
-        guard issued == chapterGeneration else {
-            CATransaction.commit()
-            return
-        }
-        collectionNode.view.layoutIfNeeded()
-        zoomView.adjustContentSize()
-        if let anchor,
-           let frame = collectionNode.collectionViewLayout.layoutAttributesForItem(at: anchor.path)?.frame {
-            let minimumY = -scrollView.adjustedContentInset.top
-            let maximumY = max(minimumY,
-                scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
-            let y = min(max(frame.minY + anchor.offset, minimumY), maximumY)
-            let offset = CGPoint(x: horizontalOffset, y: y)
-            collectionNode.contentOffset = offset
-            scrollView.contentOffset = offset
-        } else {
-            scrollView.contentOffset = collectionNode.contentOffset
+        guard issued == chapterGeneration else { return }
+        performWithoutLayerAnimations {
+            collectionNode.view.layoutIfNeeded()
+            zoomView.adjustContentSize()
+            if let anchor,
+               let frame = collectionNode.collectionViewLayout.layoutAttributesForItem(at: anchor.path)?.frame {
+                let minimumY = -scrollView.adjustedContentInset.top
+                let maximumY = max(minimumY,
+                    scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+                let y = min(max(frame.minY + anchor.offset, minimumY), maximumY)
+                let offset = CGPoint(x: horizontalOffset, y: y)
+                collectionNode.contentOffset = offset
+                scrollView.contentOffset = offset
+            } else {
+                scrollView.contentOffset = collectionNode.contentOffset
+            }
         }
 
         if !loadingPrevious, issued == chapterGeneration, canTrimSection(at: 0) {
@@ -914,10 +920,12 @@ extension ReaderWebtoonViewController {
             await collectionNode.performBatch(animated: false) {
                 collectionNode.deleteSections(IndexSet(integer: 0))
             }
-            scrollView.contentOffset = collectionNode.contentOffset
-            zoomView.adjustContentSize()
+            guard issued == chapterGeneration else { return }
+            performWithoutLayerAnimations {
+                scrollView.contentOffset = collectionNode.contentOffset
+                zoomView.adjustContentSize()
+            }
         }
-        CATransaction.commit()
     }
 
     /// Switch current chapter to previous
@@ -976,10 +984,11 @@ extension ReaderWebtoonViewController {
 // MARK: - Reader Delegate
 extension ReaderWebtoonViewController: ReaderReaderDelegate {
     func moveLeft() {
+        let minimumY = -scrollView.adjustedContentInset.top
         let offset = CGPoint(
             x: collectionNode.contentOffset.x,
             y: max(
-                0,
+                minimumY,
                 collectionNode.contentOffset.y - collectionNode.bounds.height * 2/3
             )
         )
@@ -987,10 +996,15 @@ extension ReaderWebtoonViewController: ReaderReaderDelegate {
     }
 
     func moveRight() {
+        let minimumY = -scrollView.adjustedContentInset.top
+        let maximumY = max(
+            minimumY,
+            scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+        )
         let offset = CGPoint(
             x: collectionNode.contentOffset.x,
             y: min(
-                scrollView.contentSize.height - scrollView.bounds.height,
+                maximumY,
                 collectionNode.contentOffset.y + collectionNode.bounds.height * 2/3
             )
         )
@@ -1194,6 +1208,7 @@ extension ReaderWebtoonViewController: ASCollectionDataSource {
             let to = page.type == .prevInfoPage
                 ? self.delegate?.getPreviousChapter()
                 : self.delegate?.getNextChapter()
+            let layoutState = self.pillarboxLayoutState
             return {
                 ReaderWebtoonTransitionNode(
                     transition: .init(
@@ -1201,7 +1216,7 @@ extension ReaderWebtoonViewController: ASCollectionDataSource {
                         from: chapter,
                         to: to
                     ),
-                    pillarboxLayoutState: self.pillarboxLayoutState
+                    pillarboxLayoutState: layoutState
                 )
             }
         }
